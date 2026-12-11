@@ -63,6 +63,13 @@ async fn report(mut events: mpsc::UnboundedReceiver<types::Event>) -> Result<(),
     while let Some(event) = events.recv().await {
         match event {
             types::Event::ActionFinished { command, output } => action(&command, output).await?,
+            types::Event::Dirty => {
+                let mut stderr = io::stderr();
+                stderr
+                    .write_all(b"warning: dirty worktree; continuing with rebase and autostash\n\n")
+                    .await?;
+                stderr.flush().await?;
+            }
             types::Event::Finished => {
                 let mut stdout = io::stdout();
                 stdout.write_all(b"\n").await?;

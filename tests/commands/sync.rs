@@ -124,43 +124,42 @@ fn local_only_commit_after_baseline_does_not_trigger_actions() {
 }
 
 #[test]
-fn tracked_changes_skip_pull_and_actions_successfully() {
-    sync::with_repository(|repository| {
-        sync::write(&repository.project, "src/lib.rs", "uncommitted source\n");
-        assert_dirty_skip(repository);
-        assert_eq!(
-            fs::read_to_string(repository.project.join("src/lib.rs")).expect("read dirty file"),
-            "uncommitted source\n"
-        );
-    });
+fn dirty_worktrees_pull_and_run_actions_without_losing_local_edits() {
+    for file in ["notes.txt", "untracked.txt", "staged.txt"] {
+        sync::with_repository(|repository| {
+            sync::write(&repository.project, file, "local work\n");
+            if file == "staged.txt" {
+                sync::git(&repository.project, &["add", file]);
+            }
+            sync::write(&repository.upstream, "src/lib.rs", "remote source\n");
+            sync::publish(repository);
+            let output = sync::run(repository);
+            assert!(output.status.success(), "dirty pull failed: {output:?}");
+            assert!(binary::stderr(&output).contains("dirty worktree"));
+            assert_eq!(sync::log(repository), "action\n");
+            let path = repository.project.join(file);
+            let local = fs::read_to_string(path).expect("local file");
+            assert_eq!(local, "local work\n");
+        });
+    }
 }
 
 #[test]
-fn untracked_files_skip_pull_and_actions_successfully() {
+fn autostash_conflict_stops_actions_until_resolved() {
     sync::with_repository(|repository| {
-        sync::write(&repository.project, "untracked.txt", "untracked work\n");
-        assert_dirty_skip(repository);
-        assert_eq!(
-            fs::read_to_string(repository.project.join("untracked.txt"))
-                .expect("read untracked file"),
-            "untracked work\n"
-        );
-    });
-}
+        sync::write(&repository.project, "src/lib.rs", "local edit\n");
+        sync::write(&repository.upstream, "src/lib.rs", "remote edit\n");
+        sync::publish(repository);
+        let output = sync::run(repository);
+        assert!(!output.status.success(), "conflict succeeded: {output:?}");
+        assert!(binary::stderr(&output).contains("autostash conflict"));
+        sync::assert_no_actions(repository);
 
-fn assert_dirty_skip(repository: &sync::Repository) {
-    let original_head = sync::git(&repository.project, &["rev-parse", "HEAD"]);
-    sync::write(&repository.upstream, "src/lib.rs", "remote source\n");
-    sync::publish(repository);
-    let output = sync::run(repository);
-    assert!(output.status.success(), "dirty skip failed: {output:?}");
-    assert_eq!(binary::stdout(&output), "");
-    assert_eq!(binary::stderr(&output), "");
-    assert_eq!(
-        sync::git(&repository.project, &["rev-parse", "HEAD"]),
-        original_head
-    );
-    sync::assert_no_actions(repository);
+        sync::write(&repository.project, "src/lib.rs", "resolved\n");
+        sync::git(&repository.project, &["add", "src/lib.rs"]);
+        sync::succeeds(repository);
+        assert_eq!(sync::log(repository), "action\n");
+    });
 }
 
 #[test]

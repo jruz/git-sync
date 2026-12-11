@@ -36,7 +36,8 @@ Examples:
   git-sync init       Create a Rust example with a 10-minute interval.
   git-sync init --js  Create a JavaScript/pnpm example with a 10-minute interval.
   git-sync check      Validate configuration without pulling or running commands.
-  git-sync            Synchronize once; unchanged and dirty worktrees are silent."#;
+  git-sync            Synchronize once. Clean, unchanged worktrees are silent.
+                      Always pull with rebase and autostash. Warn if dirty."#;
 
 #[derive(Debug, clap::Parser)]
 #[command(version = version::text(), about = "Synchronize Git projects and run matching actions", after_help = HELP)]

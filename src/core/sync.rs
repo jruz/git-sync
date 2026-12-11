@@ -120,14 +120,11 @@ pub async fn run(
     events: mpsc::UnboundedSender<types::Event>,
 ) -> Result<ops::ControlFlow<(), time::Duration>, Error> {
     let project = tokio::fs::canonicalize(".").await?;
-    let initial = config::read(&project).await?;
+    config::read(&project).await?;
     let location = git::state_path(&project).await?;
     let lock = state::lock(&location).await?;
     if git::dirty(&project).await? {
-        let seconds = initial.interval_seconds.get();
-        let interval = time::Duration::from_secs(seconds);
-        let skipped = ops::ControlFlow::Continue(interval);
-        return Ok(skipped);
+        events.send(types::Event::Dirty)?;
     }
     let before = baseline(&project, &location).await?;
     let before = pull(&project, &location, before).await?;

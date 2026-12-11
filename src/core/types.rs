@@ -4,6 +4,7 @@ pub enum Event {
         command: String,
         output: std::process::Output,
     },
+    Dirty,
     Finished,
     Resuming(String),
     Updated(String),

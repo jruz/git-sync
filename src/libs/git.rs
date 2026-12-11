@@ -4,6 +4,8 @@ use crate::utils::process;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("autostash conflict: resolve unmerged files and check git stash list before retrying")]
+    AutostashConflict,
     #[error(transparent)]
     Process(#[from] process::Error),
 }
@@ -54,7 +56,11 @@ pub async fn state_path(project: &path::Path) -> Result<path::PathBuf, Error> {
 
 #[tracing::instrument(skip_all)]
 pub async fn pull(project: &path::Path) -> Result<(), Error> {
-    process::run(project, "git", &["pull", "--rebase", "--no-autostash"]).await?;
+    process::run(project, "git", &["pull", "--rebase", "--autostash"]).await?;
+    let unmerged = process::run(project, "git", &["ls-files", "-u", "-z", "--", ":/"]).await?;
+    if !unmerged.is_empty() {
+        return Err(Error::AutostashConflict);
+    }
     Ok(())
 }
 
