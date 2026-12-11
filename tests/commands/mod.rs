@@ -1,3 +1,4 @@
+mod check;
 mod help;
 mod init;
 mod output;
