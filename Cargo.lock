@@ -152,7 +152,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "template-rs"
+name = "git-sync"
 version = "0.0.3"
 dependencies = [
  "clap",
