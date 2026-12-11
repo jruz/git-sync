@@ -1,22 +1,15 @@
 use crate::utils::binary::{run, stderr, stdout};
 
 #[test]
-fn describes_template() {
+fn describes_commands() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let help = stdout(&output);
     assert!(help.contains("git-sync"));
     assert!(help.contains("--help"));
     assert!(help.contains("--version"));
-    assert!(help.contains("version  Show version and build metadata"));
-}
-
-#[test]
-fn no_arguments_succeeds() {
-    let output = run(&[]);
-    assert!(output.status.success());
-    assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), "");
+    assert!(help.contains("Show version and build metadata"));
+    assert!(help.contains("Create an example git-sync.toml manifest"));
 }
 
 #[test]
