@@ -135,7 +135,7 @@ fn dirty_worktrees_pull_and_run_actions_without_losing_local_edits() {
             sync::publish(repository);
             let output = sync::run(repository);
             assert!(output.status.success(), "dirty pull failed: {output:?}");
-            assert!(binary::stderr(&output).contains("dirty worktree"));
+            assert_eq!(binary::stderr(&output), "");
             assert_eq!(sync::log(repository), "action\n");
             let path = repository.project.join(file);
             let local = fs::read_to_string(path).expect("local file");

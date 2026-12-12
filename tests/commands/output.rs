@@ -68,16 +68,11 @@ fn unchanged_cycles_are_silent() {
 }
 
 #[test]
-fn dirty_cycles_warn_even_without_updates() {
+fn dirty_cycles_are_silent_without_updates() {
     sync::with_repository(|repository| {
         sync::write(&repository.project, "notes.txt", "local work\n");
         let output = sync::run(repository);
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(binary::stdout(&output), "");
-        assert_eq!(
-            binary::stderr(&output),
-            "warning: dirty worktree; continuing with rebase and autostash\n\n"
-        );
+        assert_silent(&output);
         sync::assert_no_actions(repository);
     });
 }

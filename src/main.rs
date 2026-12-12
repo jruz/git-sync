@@ -37,8 +37,8 @@ Examples:
   git-sync init --js  Create a JavaScript/pnpm example with a 10-minute interval.
   git-sync check      Validate configuration without pulling or running commands.
   git-sync            Synchronize repeatedly.
-                      Always pull with rebase and autostash. Warn if dirty.
-  git-sync --once     Pull once and exit silently if clean and unchanged."#;
+                      Always pull with rebase and autostash.
+  git-sync --once     Pull once and exit silently if unchanged."#;
 
 #[derive(Debug, clap::Parser)]
 #[command(args_conflicts_with_subcommands = true, version = version::text(), about = "Synchronize Git projects and run matching actions", after_help = HELP)]

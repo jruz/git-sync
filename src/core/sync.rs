@@ -149,9 +149,6 @@ async fn cycle(
 ) -> Result<u64, Error> {
     let location = git::state_path(project).await?;
     let lock = state::lock(&location).await?;
-    if git::dirty(project).await? {
-        events.send(types::Event::Dirty)?;
-    }
     let before = baseline(project, &location).await?;
     let before = pull(project, &location, before).await?;
     let revision = git::head(project).await?;

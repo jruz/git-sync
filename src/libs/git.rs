@@ -11,18 +11,6 @@ pub enum Error {
 }
 
 #[tracing::instrument(skip_all)]
-pub async fn dirty(project: &path::Path) -> Result<bool, Error> {
-    let status = process::run(
-        project,
-        "git",
-        &["status", "--porcelain=v1", "--untracked-files=all", "-z"],
-    )
-    .await?;
-    let dirty = !status.is_empty();
-    Ok(dirty)
-}
-
-#[tracing::instrument(skip_all)]
 pub async fn head(project: &path::Path) -> Result<String, Error> {
     let head = process::text(project, "git", &["rev-parse", "HEAD"]).await?;
     let head = head.trim_end().to_owned();
