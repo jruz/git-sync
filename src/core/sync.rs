@@ -1,4 +1,4 @@
-use std::{ops, path, time};
+use std::{path, time};
 
 use tokio::sync::mpsc;
 
@@ -10,6 +10,8 @@ use crate::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Restart git-sync to retry the failed action.")]
+    ActionFailed,
     #[error(transparent)]
     Config(#[from] config::Error),
     #[error(transparent)]
@@ -94,7 +96,7 @@ async fn execute(
     location: &path::Path,
     current: state::State<config::Action>,
     events: &mpsc::UnboundedSender<types::Event>,
-) -> Result<ops::ControlFlow<()>, Error> {
+) -> Result<(), Error> {
     let mut remaining = current;
     while let Some(action) = remaining.pending.first() {
         let output = process::shell(project, &action.command).await?;
@@ -105,32 +107,56 @@ async fn execute(
         };
         events.send(event)?;
         if !success {
-            let stopped = ops::ControlFlow::Break(());
-            return Ok(stopped);
+            return Err(Error::ActionFailed);
         }
         remaining.pending.remove(0);
         state::save(location, &remaining).await?;
     }
-    let completed = ops::ControlFlow::Continue(());
-    Ok(completed)
+    Ok(())
 }
 
 #[tracing::instrument(skip_all)]
-pub async fn run(
-    events: mpsc::UnboundedSender<types::Event>,
-) -> Result<ops::ControlFlow<(), time::Duration>, Error> {
+pub async fn run(events: mpsc::UnboundedSender<types::Event>, once: bool) -> Result<(), Error> {
     let project = tokio::fs::canonicalize(".").await?;
-    config::read(&project).await?;
-    let location = git::state_path(&project).await?;
+    let mut seconds = config::read(&project).await?.interval_seconds.get();
+    if !once {
+        let event = types::Event::Interval(seconds);
+        events.send(event)?;
+    }
+    let mut report_unchanged = !once;
+    loop {
+        let next = cycle(&project, &events, report_unchanged).await?;
+        report_unchanged = false;
+        if once {
+            break;
+        }
+        if next != seconds {
+            let event = types::Event::Interval(next);
+            events.send(event)?;
+            seconds = next;
+        }
+        let delay = time::Duration::from_secs(seconds);
+        tokio::time::sleep(delay).await;
+        config::read(&project).await?;
+    }
+    Ok(())
+}
+
+async fn cycle(
+    project: &path::Path,
+    events: &mpsc::UnboundedSender<types::Event>,
+    report_unchanged: bool,
+) -> Result<u64, Error> {
+    let location = git::state_path(project).await?;
     let lock = state::lock(&location).await?;
-    if git::dirty(&project).await? {
+    if git::dirty(project).await? {
         events.send(types::Event::Dirty)?;
     }
-    let before = baseline(&project, &location).await?;
-    let before = pull(&project, &location, before).await?;
-    let revision = git::head(&project).await?;
-    let manifest = config::read(&project).await?;
-    let changes = git::changes(&project, &before.revision, &revision).await?;
+    let before = baseline(project, &location).await?;
+    let before = pull(project, &location, before).await?;
+    let revision = git::head(project).await?;
+    let manifest = config::read(project).await?;
+    let changes = git::changes(project, &before.revision, &revision).await?;
     let pending = pending_actions(before.pending, manifest.actions, &changes)?;
     let updated_head = before.revision != revision;
     let has_actions = !pending.is_empty();
@@ -141,24 +167,21 @@ pub async fn run(
         pending,
     };
     state::save(&location, &updated).await?;
+    if report_unchanged && !updated_head && !has_actions {
+        events.send(types::Event::UpToDate)?;
+    }
     if updated_head || has_actions {
-        let short_revision = git::short_head(&project).await?;
+        let short_revision = git::short_head(project).await?;
         let event = if updated_head {
             types::Event::Updated(short_revision)
         } else {
             types::Event::Resuming(short_revision)
         };
         events.send(event)?;
-        let execution = execute(&project, &location, updated, &events).await?;
-        if execution.is_break() {
-            let stopped = ops::ControlFlow::Break(());
-            return Ok(stopped);
-        }
+        execute(project, &location, updated, events).await?;
         events.send(types::Event::Finished)?;
     }
     drop(lock);
     let seconds = manifest.interval_seconds.get();
-    let interval = time::Duration::from_secs(seconds);
-    let completed = ops::ControlFlow::Continue(interval);
-    Ok(completed)
+    Ok(seconds)
 }

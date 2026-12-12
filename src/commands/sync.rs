@@ -1,4 +1,4 @@
-use std::{ops, process, time};
+use std::process;
 
 use tokio::{io, sync::mpsc};
 
@@ -13,17 +13,21 @@ use crate::{
 enum Error {
     #[error(transparent)]
     Clock(#[from] clock::Error),
+    #[error("interrupted")]
+    Interrupted,
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Join(#[from] tokio::task::JoinError),
     #[error(transparent)]
     Sync(#[from] sync::Error),
 }
 
-async fn header(revision: &str, description: &str) -> Result<(), Error> {
+async fn header(prefix: &str, description: &str) -> Result<(), Error> {
     let timestamp = clock::timestamp()?;
-    let text = format!("{timestamp}  {description} {revision}\n");
+    let text = format!("{prefix}{timestamp}  {description}\n");
+    write_stdout(&text).await
+}
+
+async fn write_stdout(text: &str) -> Result<(), Error> {
     let mut stdout = io::stdout();
     let bytes = text.as_bytes();
     stdout.write_all(bytes).await?;
@@ -40,26 +44,27 @@ fn exit_status(status: process::ExitStatus) -> String {
 
 async fn action(command: &str, output: process::Output) -> Result<(), Error> {
     if output.status.success() {
-        let text = format!("          \u{2713} {command}\n");
+        let text = format!("       \u{2713} {command}\n");
         let mut stdout = io::stdout();
         let bytes = text.as_bytes();
         stdout.write_all(bytes).await?;
         stdout.flush().await?;
     } else {
         let status = exit_status(output.status);
-        let text = format!("          \u{2717} {command} \u{b7} {status}\n\n");
+        let text = format!("       \u{2717} {command} \u{b7} {status}\n\n");
         let bytes = text.as_bytes();
         let mut stderr = io::stderr();
         stderr.write_all(bytes).await?;
         stderr.write_all(&output.stdout).await?;
         stderr.write_all(&output.stderr).await?;
-        stderr.write_all(b"\nSync stopped.\n").await?;
+        stderr.write_all(b"\n").await?;
         stderr.flush().await?;
     }
     Ok(())
 }
 
 async fn report(mut events: mpsc::UnboundedReceiver<types::Event>) -> Result<(), Error> {
+    let mut prefix = "";
     while let Some(event) = events.recv().await {
         match event {
             types::Event::ActionFinished { command, output } => action(&command, output).await?,
@@ -71,41 +76,88 @@ async fn report(mut events: mpsc::UnboundedReceiver<types::Event>) -> Result<(),
                 stderr.flush().await?;
             }
             types::Event::Finished => {
+                prefix = "";
                 let mut stdout = io::stdout();
                 stdout.write_all(b"\n").await?;
                 stdout.flush().await?;
             }
-            types::Event::Resuming(revision) => header(&revision, "resuming at").await?,
-            types::Event::Updated(revision) => header(&revision, "updated to").await?,
+            types::Event::Interval(seconds) => {
+                let interval = if seconds.is_multiple_of(60) {
+                    let minutes = seconds.div_euclid(60);
+                    format!("{minutes}m")
+                } else {
+                    format!("{seconds}s")
+                };
+                header(
+                    "",
+                    &format!("git-sync running · interval: {interval} · Ctrl+C to stop"),
+                )
+                .await?;
+                prefix = "\n";
+            }
+            types::Event::UpToDate => {
+                write_stdout("       \u{2713} up to date\n\n").await?;
+                prefix = "";
+            }
+            types::Event::Resuming(revision) => {
+                header(prefix, &format!("resuming at {revision}")).await?;
+            }
+            types::Event::Updated(revision) => {
+                header(prefix, &format!("\u{2193} {revision}")).await?;
+            }
         }
     }
     Ok(())
 }
 
-async fn synchronize() -> Result<ops::ControlFlow<(), time::Duration>, Error> {
+async fn interrupt() -> Result<(), Error> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix;
+        let kind = unix::SignalKind::terminate();
+        let mut terminate = unix::signal(kind)?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result?,
+            _ = terminate.recv() => (),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    Err(Error::Interrupted)
+}
+
+async fn synchronize(once: bool) -> Result<(), Error> {
     let (sender, receiver) = mpsc::unbounded_channel();
-    let reporter = report(receiver);
-    let reporting = tokio::spawn(reporter);
-    let result = sync::run(sender).await;
-    reporting.await??;
-    let outcome = result?;
-    Ok(outcome)
+    let (result, reporting) = tokio::join!(sync::run(sender, once), report(receiver));
+    reporting?;
+    result?;
+    Ok(())
 }
 
 #[tracing::instrument(skip_all)]
-pub async fn run() -> Output {
-    match synchronize().await {
-        Ok(ops::ControlFlow::Continue(_)) => Output {
+pub async fn run(once: bool) -> Output {
+    let result = tokio::select! {
+        biased;
+        signal = interrupt() => signal,
+        outcome = synchronize(once) => outcome,
+    };
+    match result {
+        Ok(()) => Output {
             success: true,
             text: String::new(),
         },
-        Ok(ops::ControlFlow::Break(())) => Output {
-            success: false,
-            text: String::new(),
-        },
-        Err(error) => Output {
-            success: false,
-            text: format!("synchronization failed: {error}\n\nSync stopped.\n"),
-        },
+        Err(error) => {
+            let text = match error {
+                Error::Sync(sync::Error::ActionFailed) => format!("Sync stopped. {error}\n"),
+                Error::Interrupted => format!("Sync stopped: {error}.\n"),
+                Error::Clock(_) | Error::Io(_) | Error::Sync(_) => {
+                    format!("synchronization failed: {error}\n\nSync stopped.\n")
+                }
+            };
+            Output {
+                success: false,
+                text,
+            }
+        }
     }
 }

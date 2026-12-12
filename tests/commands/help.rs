@@ -16,13 +16,13 @@ fn describes_commands() {
 }
 
 #[test]
-fn explains_default_one_shot_workflow_and_manifest_contract() {
+fn explains_foreground_workflow_and_manifest_contract() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let help = stdout(&output);
     for fragment in [
         "without arguments",
-        "pull once",
+        "--once",
         "folder containing git-sync.toml",
         "interval_seconds = 600",
         "[[actions]]",
@@ -32,7 +32,7 @@ fn explains_default_one_shot_workflow_and_manifest_contract() {
         "positive integer",
         "seconds",
         "10 minutes",
-        "Scheduling is not implemented",
+        "Ctrl+C",
         "folder-relative glob",
         "* matches within one directory",
         "** matches recursively",

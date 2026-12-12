@@ -5,7 +5,7 @@ pub enum Error {
 }
 
 pub fn timestamp() -> Result<String, Error> {
-    let format = time::macros::format_description!("[hour]:[minute]:[second]");
+    let format = time::macros::format_description!("[hour]:[minute]");
     let now = time::OffsetDateTime::now_utc();
     let timestamp = now.format(format)?;
     Ok(timestamp)

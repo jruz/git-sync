@@ -3,7 +3,7 @@ use std::{fs, path};
 use crate::utils::{binary, sync};
 
 fn assert_silent_cycle(directory: &path::Path) {
-    let output = sync::invoke(directory, &[]);
+    let output = sync::invoke(directory, &["--once"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(binary::stdout(&output), "");
     assert_eq!(binary::stderr(&output), "");
@@ -51,7 +51,7 @@ fn pending_actions_reject_another_manifest_directory_before_pull_or_execution() 
         sync::publish(repository);
         sync::write(&repository.project, ".git/allow-action", "ready\n");
 
-        let rejected = sync::invoke(&child, &[]);
+        let rejected = sync::invoke(&child, &["--once"]);
         assert!(!rejected.status.success(), "{rejected:?}");
         assert!(
             binary::stderr(&rejected).contains("pending synchronization belongs to"),
@@ -107,7 +107,7 @@ fn nested_manifest_matches_relative_paths_and_executes_in_its_directory_once() {
 
         sync::write(&repository.upstream, "src/lib.rs", "outside source\n");
         sync::publish(repository);
-        let outside = sync::invoke(&nested, &[]);
+        let outside = sync::invoke(&nested, &["--once"]);
         assert!(outside.status.success(), "{outside:?}");
         assert!(!log.exists());
         sync::assert_no_actions(repository);
@@ -119,7 +119,7 @@ fn nested_manifest_matches_relative_paths_and_executes_in_its_directory_once() {
             "updated nested source\n",
         );
         sync::publish(repository);
-        let updated = sync::invoke(&nested, &[]);
+        let updated = sync::invoke(&nested, &["--once"]);
         assert!(updated.status.success(), "{updated:?}");
         assert_eq!(
             fs::read_to_string(&log).expect("read nested log"),

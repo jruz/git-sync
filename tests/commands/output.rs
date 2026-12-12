@@ -13,26 +13,27 @@ fn assert_silent_cycle(repository: &sync::Repository) {
     assert_silent(&output);
 }
 
-fn seconds_today() -> u64 {
+fn minutes_today() -> u64 {
     time::SystemTime::now()
         .duration_since(time::UNIX_EPOCH)
         .expect("system time after epoch")
         .as_secs()
-        .rem_euclid(86_400)
+        .div_euclid(60)
+        .rem_euclid(1440)
 }
 
 fn assert_header(line: &str, repository: &sync::Repository, event: &str, before: u64) {
     let (timestamp, description) = line.split_once("  ").expect("timestamp and event");
-    assert_eq!(timestamp.len(), 8);
+    assert_eq!(timestamp.len(), 5);
     let parts: Vec<u64> = timestamp
         .split(':')
         .map(|part| part.parse().expect("numeric timestamp component"))
         .collect();
-    let [hours, minutes, seconds]: [u64; 3] = parts.try_into().expect("three timestamp components");
-    assert!(hours < 24 && minutes < 60 && seconds < 60);
-    let actual = hours * 3600 + minutes * 60 + seconds;
-    let elapsed = (seconds_today() + 86_400 - before).rem_euclid(86_400);
-    assert!((actual + 86_400 - before).rem_euclid(86_400) <= elapsed);
+    let [hours, minutes]: [u64; 2] = parts.try_into().expect("two timestamp components");
+    assert!(hours < 24 && minutes < 60);
+    let actual = hours * 60 + minutes;
+    let elapsed = (minutes_today() + 1440 - before).rem_euclid(1440);
+    assert!((actual + 1440 - before).rem_euclid(1440) <= elapsed);
     let revision = sync::git(&repository.project, &["rev-parse", "--short", "HEAD"]);
     assert_eq!(description, format!("{event} {}", revision.trim()));
 }
@@ -93,16 +94,19 @@ fn successful_actions_report_once_without_exposing_captured_output() {
             repository,
             &[("src/**", "sh .git/action.sh"), ("src/**", "true")],
         );
-        let before = seconds_today();
-        let output = isolated_command(repository).output().expect("run sync");
+        let before = minutes_today();
+        let output = isolated_command(repository)
+            .arg("--once")
+            .output()
+            .expect("run sync");
         assert!(output.status.success(), "{output:?}");
         assert_eq!(binary::stderr(&output), "");
         assert_block(
             &output,
             repository,
-            "updated to",
+            "\u{2193}",
             before,
-            "          \u{2713} sh .git/action.sh\n          \u{2713} true\n\n",
+            "       \u{2713} sh .git/action.sh\n       \u{2713} true\n\n",
         );
         assert_silent_cycle(repository);
     });
@@ -113,11 +117,11 @@ fn nonmatching_update_reports_only_the_header() {
     sync::with_repository(|repository| {
         sync::write(&repository.upstream, "notes.txt", "updated notes\n");
         sync::publish(repository);
-        let before = seconds_today();
+        let before = minutes_today();
         let output = sync::run(repository);
         assert!(output.status.success(), "{output:?}");
         assert_eq!(binary::stderr(&output), "");
-        assert_block(&output, repository, "updated to", before, "\n");
+        assert_block(&output, repository, "\u{2193}", before, "\n");
         assert_silent_cycle(repository);
     });
 }
@@ -138,23 +142,23 @@ fn failure_reports_captured_streams_and_resume_skips_completed_actions() {
                 ("src/**", "printf 'last\\n' >> .git/actions.log"),
             ],
         );
-        let before = seconds_today();
+        let before = minutes_today();
         let output = sync::run(repository);
         assert!(!output.status.success(), "{output:?}");
         assert_block(
             &output,
             repository,
-            "updated to",
+            "\u{2193}",
             before,
-            "          \u{2713} printf 'first\\n' >> .git/actions.log\n",
+            "       \u{2713} printf 'first\\n' >> .git/actions.log\n",
         );
         assert_eq!(
             binary::stderr(&output),
-            "          \u{2717} sh .git/action.sh \u{b7} exit 23\n\nfailure-stdout\nfailure-stderr\n\nSync stopped.\n"
+            "       \u{2717} sh .git/action.sh \u{b7} exit 23\n\nfailure-stdout\nfailure-stderr\n\nSync stopped. Restart git-sync to retry the failed action.\n"
         );
         assert_eq!(sync::log(repository), "first\n");
         sync::write(&repository.project, ".git/action.sh", "exit 0\n");
-        let before_resume = seconds_today();
+        let before_resume = minutes_today();
         let resumed = sync::run(repository);
         assert!(resumed.status.success(), "{resumed:?}");
         assert_eq!(binary::stderr(&resumed), "");
@@ -163,7 +167,7 @@ fn failure_reports_captured_streams_and_resume_skips_completed_actions() {
             repository,
             "resuming at",
             before_resume,
-            "          \u{2713} sh .git/action.sh\n          \u{2713} printf 'last\\n' >> .git/actions.log\n\n",
+            "       \u{2713} sh .git/action.sh\n       \u{2713} printf 'last\\n' >> .git/actions.log\n\n",
         );
         assert_eq!(sync::log(repository), "first\nlast\n");
         assert_silent_cycle(repository);
@@ -180,6 +184,76 @@ fn configuration_errors_go_only_to_stderr() {
         assert_eq!(binary::stdout(&output), "");
         assert_ne!(binary::stderr(&output), "");
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn foreground_waits_after_slow_action_and_stops_on_termination() {
+    sync::with_repository(|repository| {
+        sync::write(
+            &repository.upstream,
+            "git-sync.toml",
+            "interval_seconds = 1\n[[actions]]\npaths = ['src/**']\ncommand = 'sleep 2'\n",
+        );
+        sync::write(&repository.upstream, "src/lib.rs", "changed\n");
+        sync::publish(repository);
+        let start = time::Instant::now();
+        let lines = scheduled_output(repository);
+        assert!(lines.contains("interval: 1m"), "{lines}");
+        assert!(lines.contains("interval: 1s"), "{lines}");
+        assert!(lines.contains("\u{2713} sleep 2"), "{lines}");
+        assert!(!lines.contains("up to date"), "{lines}");
+        assert!(start.elapsed() >= time::Duration::from_secs(3));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn unchanged_checks_report_only_at_startup() {
+    sync::with_repository(|repository| {
+        sync::write(
+            &repository.upstream,
+            "git-sync.toml",
+            "interval_seconds = 1\nactions = []\n",
+        );
+        sync::publish(repository);
+        sync::succeeds(repository);
+        let lines = scheduled_output(repository);
+        assert!(
+            lines.ends_with("\n       \u{2713} up to date\n\n"),
+            "{lines}"
+        );
+        assert_eq!(lines.matches("up to date").count(), 1, "{lines}");
+    });
+}
+
+#[cfg(unix)]
+fn scheduled_output(repository: &sync::Repository) -> String {
+    let mut command = process::Command::new("bash");
+    isolate(&mut command, repository);
+    command.args([
+            "-c",
+            r#"
+            GIT_TRACE="$PWD/.git/trace" "$1" > .git/progress &
+            pid=$!
+            for i in {1..100}; do
+                if [[ -f .git/trace && $(<.git/trace) == *"built-in: git pull"*"built-in: git pull"*"built-in: git pull"* ]]; then
+                    kill -TERM "$pid"
+                    wait "$pid"
+                    exit $?
+                fi
+                sleep 0.1
+            done
+            kill -KILL "$pid"
+            wait "$pid"
+        "#,
+            "scheduler",
+            env!("CARGO_BIN_EXE_git-sync"),
+        ]);
+    let output = command.output().expect("wait for scheduler");
+    let progress = repository.project.join(".git/progress");
+    assert!(binary::stderr(&output).contains("Sync stopped: interrupted."));
+    fs::read_to_string(progress).expect("read progress")
 }
 
 fn isolated_command(repository: &sync::Repository) -> process::Command {
@@ -257,11 +331,11 @@ fn interrupt_keeps_unfinished_actions_pending_without_premature_success() {
             ],
         );
         let ready = ready_channel(repository);
-        let before = seconds_today();
+        let before = minutes_today();
         let mut command = process::Command::new("bash");
         command.args([
             "-c",
-            "printf '%s\\n' \"$$\" > .git/pid; exec \"$1\"",
+            "printf '%s\\n' \"$$\" > .git/pid; exec \"$1\" --once",
             "sync-group",
             env!("CARGO_BIN_EXE_git-sync"),
         ]);
@@ -291,11 +365,11 @@ fn interrupt_keeps_unfinished_actions_pending_without_premature_success() {
         let output = result
             .expect("interrupt exits promptly")
             .expect("wait for sync");
-        assert_block(&output, repository, "updated to", before, "");
+        assert_block(&output, repository, "\u{2193}", before, "");
         assert!(!output.status.success());
         assert!(!repository.project.join(".git/subsequent").exists());
         sync::write(&repository.project, ".git/action.sh", "exit 0\n");
-        let before_resume = seconds_today();
+        let before_resume = minutes_today();
         let resumed = sync::run(repository);
         assert!(resumed.status.success(), "{resumed:?}");
         assert_eq!(binary::stderr(&resumed), "");
@@ -304,7 +378,7 @@ fn interrupt_keeps_unfinished_actions_pending_without_premature_success() {
             repository,
             "resuming at",
             before_resume,
-            "          \u{2713} sh .git/action.sh\n          \u{2713} touch .git/subsequent\n\n",
+            "       \u{2713} sh .git/action.sh\n       \u{2713} touch .git/subsequent\n\n",
         );
         assert!(repository.project.join(".git/subsequent").exists());
         assert_silent_cycle(repository);

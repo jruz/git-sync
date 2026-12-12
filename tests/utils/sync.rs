@@ -115,7 +115,7 @@ pub fn publish(repository: &Repository) {
 }
 
 pub fn run(repository: &Repository) -> process::Output {
-    invoke(&repository.project, &[])
+    invoke(&repository.project, &["--once"])
 }
 
 pub fn invoke(directory: &path::Path, arguments: &[&str]) -> process::Output {

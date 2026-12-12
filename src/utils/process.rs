@@ -11,8 +11,11 @@ pub enum Error {
         stderr: String,
         stdout: String,
     },
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
+    #[error("could not run {operation}: {source}")]
+    Io {
+        operation: String,
+        source: std::io::Error,
+    },
 }
 
 #[tracing::instrument(skip_all)]
@@ -21,15 +24,20 @@ pub async fn run(
     program: &str,
     arguments: &[&str],
 ) -> Result<Vec<u8>, Error> {
+    let operation = format!("{program} {}", arguments.join(" "));
     let output = tokio::process::Command::new(program)
         .args(arguments)
         .current_dir(project)
         .kill_on_drop(true)
         .output()
-        .await?;
+        .await;
+    let output = match output {
+        Ok(output) => output,
+        Err(source) => return Err(Error::Io { operation, source }),
+    };
     if !output.status.success() {
         return Err(Error::Failed {
-            program: program.to_owned(),
+            program: operation,
             status: output.status,
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -56,6 +64,12 @@ pub async fn shell(project: &path::Path, command: &str) -> Result<process::Outpu
         .current_dir(project)
         .kill_on_drop(true)
         .output()
-        .await?;
-    Ok(output)
+        .await;
+    match output {
+        Ok(output) => Ok(output),
+        Err(source) => Err(Error::Io {
+            operation: command.to_owned(),
+            source,
+        }),
+    }
 }

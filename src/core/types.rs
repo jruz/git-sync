@@ -6,6 +6,8 @@ pub enum Event {
     },
     Dirty,
     Finished,
+    Interval(u64),
     Resuming(String),
+    UpToDate,
     Updated(String),
 }

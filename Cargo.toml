@@ -18,6 +18,8 @@ tokio = { version = "=1.54.1", features = [
   "io-util",
   "sync",
   "io-std",
+  "time",
+  "signal",
 ] }
 toml = "=1.2.3"
 tracing = "=0.1.44"
