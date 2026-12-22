@@ -1,4 +1,4 @@
-use std::{fs, process, sync::mpsc, thread, time};
+use std::{fs, io::Write as _, process, sync::mpsc, thread, time};
 
 use crate::utils::{binary, sync};
 
@@ -214,10 +214,11 @@ fn unchanged_checks_report_only_at_startup() {
         sync::publish(repository);
         sync::succeeds(repository);
         let lines = scheduled_output(repository);
-        assert!(
-            lines.ends_with("\n       \u{2713} up to date\n\n"),
-            "{lines}"
-        );
+        let (banner, status) = lines.split_once("\n\n").expect("banner and status");
+        assert!(banner.starts_with("git-sync running"), "{lines}");
+        let (timestamp, description) = status.split_once("  ").expect("timestamp and status");
+        assert_eq!(timestamp.len(), 5, "{lines}");
+        assert_eq!(description, "\u{2713} up to date\n\n");
         assert_eq!(lines.matches("up to date").count(), 1, "{lines}");
     });
 }
@@ -377,5 +378,86 @@ fn interrupt_keeps_unfinished_actions_pending_without_premature_success() {
         );
         assert!(repository.project.join(".git/subsequent").exists());
         assert_silent_cycle(repository);
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for(repository: &sync::Repository, fragment: &str, occurrences: usize) -> String {
+    let location = repository.project.join(".git/screen");
+    let start = time::Instant::now();
+    let timeout = time::Duration::from_secs(20);
+    let interval = time::Duration::from_millis(50);
+    loop {
+        let screen = fs::read_to_string(&location).expect("read terminal screen");
+        if screen.matches(fragment).count() >= occurrences {
+            return screen;
+        }
+        assert!(
+            start.elapsed() < timeout,
+            "missing {fragment:?}: {screen:?}"
+        );
+        thread::sleep(interval);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn terminal_shows_running_actions_and_syncs_on_request() {
+    sync::with_repository(|repository| {
+        let action = "sleep 1; echo private-payload";
+        prepare_actions(repository, &[("src/**", action)]);
+        sync::write(&repository.project, ".git/screen", "");
+        let fifo = process::Command::new("mkfifo")
+            .arg(".git/keyboard")
+            .current_dir(&repository.project)
+            .output()
+            .expect("create keyboard FIFO");
+        assert!(fifo.status.success(), "{fifo:?}");
+        let mut command = process::Command::new("bash");
+        isolate(&mut command, repository);
+        command.args([
+            "-c",
+            r#"timeout 60 script --quiet --return --command "$1" /dev/null <.git/keyboard >.git/screen"#,
+            "terminal",
+            env!("CARGO_BIN_EXE_git-sync"),
+        ]);
+        let (exit_sender, finished) = mpsc::channel();
+        thread::spawn(move || {
+            let output = command.output();
+            exit_sender.send(output).expect("send process result");
+        });
+
+        let location = repository.project.join(".git/keyboard");
+        let mut keyboard = fs::File::options()
+            .write(true)
+            .open(location)
+            .expect("open keyboard");
+        let running = format!("\u{2026} {action}");
+        let completed = format!("\r\u{1b}[2K       \u{2713} {action}");
+        wait_for(repository, "s to sync now", 1);
+        wait_for(repository, "\u{2026} checking for updates", 1);
+        wait_for(repository, &running, 1);
+        let screen = wait_for(repository, &completed, 1);
+        assert!(!screen.contains("\nprivate-payload"), "{screen}");
+
+        keyboard.write_all(b"s").expect("request unchanged sync");
+        wait_for(repository, "sync requested", 1);
+        wait_for(repository, "\u{2713} up to date", 1);
+
+        sync::write(&repository.upstream, "src/lib.rs", "requested update\n");
+        sync::publish(repository);
+        keyboard.write_all(b"s").expect("request updated sync");
+        wait_for(repository, "sync requested", 2);
+        wait_for(repository, &running, 2);
+        wait_for(repository, &completed, 2);
+
+        keyboard.write_all(b"\x03").expect("press Ctrl+C");
+        wait_for(repository, "Sync stopped: interrupted.", 1);
+        let timeout = time::Duration::from_secs(10);
+        let output = finished
+            .recv_timeout(timeout)
+            .expect("terminal exits promptly")
+            .expect("wait for terminal");
+        assert!(!output.status.success(), "{output:?}");
     });
 }

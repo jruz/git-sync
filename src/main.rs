@@ -23,7 +23,8 @@ Configuration rules:
   interval_seconds and actions are required; actions may be an empty array.
   Each action requires paths and command. command is a nonblank shell string.
   interval_seconds is a positive integer in seconds; 600 is 10 minutes.
-  Wait this long after each completed cycle. Press Ctrl+C to stop.
+  Wait this long after each completed cycle.
+  Press s to sync without waiting. Press Ctrl+C to stop.
   paths is a nonempty list of folder-relative glob patterns.
   * matches within one directory; ** matches recursively.
   Any matching changed path triggers its action once.

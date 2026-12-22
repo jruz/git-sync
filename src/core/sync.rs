@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use crate::{
     core::types,
     libs::{config, git, state},
-    utils::process,
+    utils::{process, terminal},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +26,8 @@ pub enum Error {
     Reporting(#[from] mpsc::error::SendError<types::Event>),
     #[error(transparent)]
     State(#[from] state::Error),
+    #[error(transparent)]
+    Terminal(#[from] terminal::Error),
 }
 
 fn pending_actions(
@@ -99,6 +101,9 @@ async fn execute(
 ) -> Result<(), Error> {
     let mut remaining = current;
     while let Some(action) = remaining.pending.first() {
+        let command = action.command.clone();
+        let started = types::Event::ActionStarted(command);
+        events.send(started)?;
         let output = process::shell(project, &action.command).await?;
         let success = output.status.success();
         let event = types::Event::ActionFinished {
@@ -115,6 +120,23 @@ async fn execute(
     Ok(())
 }
 
+async fn sync_requested(delay: time::Duration) -> Result<bool, Error> {
+    let Some(mode) = terminal::capture()? else {
+        tokio::time::sleep(delay).await;
+        return Ok(false);
+    };
+    terminal::listen(&mode)?;
+    let requested = tokio::select! {
+        () = tokio::time::sleep(delay) => false,
+        result = terminal::pressed(b's') => {
+            result?;
+            true
+        }
+    };
+    terminal::restore(&mode)?;
+    Ok(requested)
+}
+
 #[tracing::instrument(skip_all)]
 pub async fn run(events: mpsc::UnboundedSender<types::Event>, once: bool) -> Result<(), Error> {
     let project = tokio::fs::canonicalize(".").await?;
@@ -123,10 +145,9 @@ pub async fn run(events: mpsc::UnboundedSender<types::Event>, once: bool) -> Res
         let event = types::Event::Interval(seconds);
         events.send(event)?;
     }
-    let mut report_unchanged = !once;
+    let mut attended = !once;
     loop {
-        let next = cycle(&project, &events, report_unchanged).await?;
-        report_unchanged = false;
+        let next = cycle(&project, &events, attended).await?;
         if once {
             break;
         }
@@ -136,7 +157,10 @@ pub async fn run(events: mpsc::UnboundedSender<types::Event>, once: bool) -> Res
             seconds = next;
         }
         let delay = time::Duration::from_secs(seconds);
-        tokio::time::sleep(delay).await;
+        attended = sync_requested(delay).await?;
+        if attended {
+            events.send(types::Event::Requested)?;
+        }
         config::read(&project).await?;
     }
     Ok(())
@@ -145,8 +169,11 @@ pub async fn run(events: mpsc::UnboundedSender<types::Event>, once: bool) -> Res
 async fn cycle(
     project: &path::Path,
     events: &mpsc::UnboundedSender<types::Event>,
-    report_unchanged: bool,
+    attended: bool,
 ) -> Result<u64, Error> {
+    if attended {
+        events.send(types::Event::Checking)?;
+    }
     let location = git::state_path(project).await?;
     let lock = state::lock(&location).await?;
     let before = baseline(project, &location).await?;
@@ -164,7 +191,7 @@ async fn cycle(
         pending,
     };
     state::save(&location, &updated).await?;
-    if report_unchanged && !updated_head && !has_actions {
+    if attended && !updated_head && !has_actions {
         events.send(types::Event::UpToDate)?;
     }
     if updated_head || has_actions {

@@ -32,6 +32,7 @@ fn explains_foreground_workflow_and_manifest_contract() {
         "positive integer",
         "seconds",
         "10 minutes",
+        "Press s to sync",
         "Ctrl+C",
         "folder-relative glob",
         "* matches within one directory",
